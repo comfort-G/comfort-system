@@ -87,7 +87,12 @@ def fetch_member_sharing_dashboard(member_str_id: str, current_role: str) -> dic
         "withdrawal_requests": withdrawal_totals.get("requests", []),
         "admin_cost_reserve": float(admin_cost_share) if is_executive else "RESTRICTED (Executives Only)",
         "total_interest_pool": float(total_interest_pool),
-        "welfare_note": "Welfare funds are locked from year-end sharing and reserved solely for welfare claims.",
+        "welfare_note": (
+            "Welfare funds are locked from year-end sharing and reserved solely for "
+            "welfare claims. Dividend eligibility requires at least 3 months of "
+            "membership and a positive savings balance; the balance does not set "
+            "the dividend amount."
+        ),
     }
 
 

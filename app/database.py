@@ -881,6 +881,11 @@ def init_db_pool():
                     member_savings AS (
                         SELECT
                             members.member_id,
+                            COALESCE(
+                                members.joined_date,
+                                members.join_date,
+                                CURRENT_DATE
+                            )::date AS joined_date,
                             LOWER(BTRIM(COALESCE(members.status, '')))
                                 = 'suspended' AS is_suspended,
                             GREATEST(
@@ -944,6 +949,17 @@ def init_db_pool():
                         ) treasurer_withdrawals
                             ON treasurer_withdrawals.member_id = members.member_id
                     ),
+                    dividend_eligible_members AS (
+                        SELECT member_id
+                        FROM member_savings
+                        WHERE NOT is_suspended
+                          AND savings > 0
+                          AND joined_date <= (CURRENT_DATE - INTERVAL '3 months')::date
+                    ),
+                    dividend_pool AS (
+                        SELECT COUNT(*) AS eligible_member_count
+                        FROM dividend_eligible_members
+                    ),
                     withdrawal_totals AS (
                         SELECT
                             member_id,
@@ -979,30 +995,21 @@ def init_db_pool():
                             member_savings.is_suspended,
                             interest_totals.member_interest_paid,
                             interest_totals.total_interest_pool,
-                            (
-                                SELECT COUNT(*)
-                                FROM public.members eligible_members
-                                WHERE LOWER(BTRIM(COALESCE(eligible_members.status, '')))
-                                    <> 'suspended'
-                            ) AS total_members,
-                            ROUND(interest_totals.member_interest_paid * 0.30, 2)
-                                AS borrower_dividend,
+                            dividend_pool.eligible_member_count AS total_members,
                             CASE
-                                WHEN member_savings.is_suspended THEN 0
-                                WHEN (
-                                    SELECT COUNT(*)
-                                    FROM public.members eligible_members
-                                    WHERE LOWER(BTRIM(COALESCE(eligible_members.status, '')))
-                                        <> 'suspended'
-                                ) > 0
+                                WHEN dividend_eligible_members.member_id IS NOT NULL
+                                    THEN ROUND(
+                                        interest_totals.member_interest_paid * 0.30,
+                                        2
+                                    )
+                                ELSE 0
+                            END AS borrower_dividend,
+                            CASE
+                                WHEN dividend_eligible_members.member_id IS NOT NULL
+                                  AND dividend_pool.eligible_member_count > 0
                                     THEN ROUND(
                                         interest_totals.total_interest_pool * 0.60
-                                        / (
-                                            SELECT COUNT(*)
-                                            FROM public.members eligible_members
-                                            WHERE LOWER(BTRIM(COALESCE(eligible_members.status, '')))
-                                                <> 'suspended'
-                                        ),
+                                        / dividend_pool.eligible_member_count,
                                         2
                                     )
                                 ELSE 0
@@ -1016,8 +1023,11 @@ def init_db_pool():
                         FROM public.members members
                         JOIN member_savings USING (member_id)
                         JOIN interest_totals USING (member_id)
+                        LEFT JOIN dividend_eligible_members
+                            ON dividend_eligible_members.member_id = members.member_id
                         LEFT JOIN withdrawal_totals USING (member_id)
                         LEFT JOIN treasurer_withdrawal_totals USING (member_id)
+                        CROSS JOIN dividend_pool
                     )
                     SELECT
                         member_id,
