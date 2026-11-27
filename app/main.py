@@ -52,7 +52,27 @@ async def _run_loan_interest_scheduler() -> None:
         await asyncio.sleep(60)
 
 
+async def _run_initial_welfare_sweep() -> None:
+    try:
+        initial_top_up = await run_in_threadpool(
+            welfare_refill_repo.top_up_existing_welfare_balances
+        )
+        while initial_top_up["has_more"]:
+            initial_top_up = await run_in_threadpool(
+                welfare_refill_repo.top_up_existing_welfare_balances
+            )
+        if initial_top_up["transfer_count"]:
+            logger.info(
+                "Startup welfare sweep transferred UGX %s from savings for %s member(s).",
+                initial_top_up["amount"],
+                initial_top_up["member_count"],
+            )
+    except Exception:
+        logger.exception("Startup welfare sweep failed.")
+
+
 async def _run_welfare_refill_scheduler() -> None:
+    await _run_initial_welfare_sweep()
     while True:
         try:
             top_ups = await run_in_threadpool(
@@ -78,19 +98,6 @@ async def _run_welfare_refill_scheduler() -> None:
 async def lifespan(_: FastAPI):
     # Startup: Initialize DB Pool
     init_db_pool()
-    initial_top_up = await run_in_threadpool(
-        welfare_refill_repo.top_up_existing_welfare_balances
-    )
-    while initial_top_up["has_more"]:
-        initial_top_up = await run_in_threadpool(
-            welfare_refill_repo.top_up_existing_welfare_balances
-        )
-    if initial_top_up["transfer_count"]:
-        logger.info(
-            "Startup welfare sweep transferred UGX %s from savings for %s member(s).",
-            initial_top_up["amount"],
-            initial_top_up["member_count"],
-        )
     interest_scheduler = asyncio.create_task(_run_loan_interest_scheduler())
     welfare_refill_scheduler = asyncio.create_task(
         _run_welfare_refill_scheduler()

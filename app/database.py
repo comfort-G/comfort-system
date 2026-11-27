@@ -746,9 +746,11 @@ def init_db_pool():
                     """
                     CREATE OR REPLACE VIEW public.member_welfare_balances AS
                     WITH contributions AS (
-                        SELECT member_id, SUM(amount) AS total_contributed
-                        FROM public.member_welfare_contributions
-                        GROUP BY member_id
+                        SELECT
+                            welfare_contributions.member_id,
+                            SUM(welfare_contributions.amount) AS total_contributed
+                        FROM public.member_welfare_contributions AS welfare_contributions
+                        GROUP BY welfare_contributions.member_id
                     ),
                     assessed AS (
                         SELECT
@@ -761,11 +763,12 @@ def init_db_pool():
                         FROM public.welfare_request_member_contributions contributions
                         LEFT JOIN (
                             SELECT
-                                member_id,
-                                SUM(welfare_amount_returned) AS amount_returned
-                            FROM public.welfare_disbursement_reversal_allocations
-                            GROUP BY member_id
-                        ) returns USING (member_id)
+                                reversals.member_id,
+                                SUM(reversals.welfare_amount_returned) AS amount_returned
+                            FROM public.welfare_disbursement_reversal_allocations AS reversals
+                            GROUP BY reversals.member_id
+                        ) AS returns
+                            ON returns.member_id = contributions.member_id
                         GROUP BY contributions.member_id, returns.amount_returned
                     ),
                     arrears_paid AS (
@@ -779,11 +782,12 @@ def init_db_pool():
                         FROM public.welfare_request_member_arrears_payments payments
                         LEFT JOIN (
                             SELECT
-                                member_id,
-                                SUM(arrears_amount_returned) AS amount_returned
-                            FROM public.welfare_disbursement_reversal_allocations
-                            GROUP BY member_id
-                        ) returns USING (member_id)
+                                reversals.member_id,
+                                SUM(reversals.arrears_amount_returned) AS amount_returned
+                            FROM public.welfare_disbursement_reversal_allocations AS reversals
+                            GROUP BY reversals.member_id
+                        ) AS returns
+                            ON returns.member_id = payments.member_id
                         GROUP BY payments.member_id, returns.amount_returned
                     )
                     SELECT
@@ -799,9 +803,12 @@ def init_db_pool():
                             0
                         ) AS welfare_balance
                     FROM public.members members
-                    LEFT JOIN contributions USING (member_id)
-                    LEFT JOIN assessed USING (member_id)
-                    LEFT JOIN arrears_paid USING (member_id);
+                    LEFT JOIN contributions
+                        ON contributions.member_id = members.member_id
+                    LEFT JOIN assessed
+                        ON assessed.member_id = members.member_id
+                    LEFT JOIN arrears_paid
+                        ON arrears_paid.member_id = members.member_id;
                     """
                 )
                 cursor.execute(
@@ -820,34 +827,34 @@ def init_db_pool():
                     CREATE VIEW public.sharing_member_payouts AS
                     WITH loan_values AS (
                         SELECT
-                            loan_id,
-                            member_id,
-                            LOWER(BTRIM(COALESCE(status, ''))) AS status,
+                            loans.loan_id,
+                            loans.member_id,
+                            LOWER(BTRIM(COALESCE(loans.status, ''))) AS status,
                             CASE
-                                WHEN COALESCE(amount_requested, 0)::text
+                                WHEN COALESCE(loans.amount_requested, 0)::text
                                     IN ('NaN', 'Infinity', '-Infinity') THEN 0
-                                ELSE COALESCE(amount_requested, 0)
+                                ELSE COALESCE(loans.amount_requested, 0)
                             END AS amount_requested,
                             CASE
-                                WHEN COALESCE(total_interest_collected, 0)::text
+                                WHEN COALESCE(loans.total_interest_collected, 0)::text
                                     IN ('NaN', 'Infinity', '-Infinity') THEN 0
-                                ELSE COALESCE(total_interest_collected, 0)
+                                ELSE COALESCE(loans.total_interest_collected, 0)
                             END AS total_interest_collected
-                        FROM public.loans
+                        FROM public.loans AS loans
                     ),
                     repayments_by_loan AS (
                         SELECT
-                            loan_id,
+                            repayments.loan_id,
                             COUNT(*) AS repayment_count,
                             SUM(
                                 CASE
-                                    WHEN COALESCE(interest_paid, 0)::text
+                                    WHEN COALESCE(repayments.interest_paid, 0)::text
                                         IN ('NaN', 'Infinity', '-Infinity') THEN 0
-                                    ELSE COALESCE(interest_paid, 0)
+                                    ELSE COALESCE(repayments.interest_paid, 0)
                                 END
                             ) AS interest_paid
-                        FROM public.loan_repayments
-                        GROUP BY loan_id
+                        FROM public.loan_repayments AS repayments
+                        GROUP BY repayments.loan_id
                     ),
                     per_loan_interest AS (
                         SELECT
@@ -873,8 +880,8 @@ def init_db_pool():
                                 AS member_interest_paid,
                             COALESCE(SUM(SUM(per_loan_interest.interest_amount)) OVER (), 0)
                                 AS total_interest_pool
-                        FROM public.members members
-                        LEFT JOIN per_loan_interest
+                        FROM public.members AS members
+                        LEFT JOIN per_loan_interest AS per_loan_interest
                             ON per_loan_interest.member_id = members.member_id
                         GROUP BY members.member_id
                     ),
@@ -896,65 +903,69 @@ def init_db_pool():
                                     - COALESCE(treasurer_withdrawals.approved_amount, 0),
                                 0
                             ) AS savings
-                        FROM public.members members
+                        FROM public.members AS members
                         LEFT JOIN (
                             SELECT
-                                member_id,
+                                subscription_rows.member_id,
                                 SUM(
                                     CASE
-                                        WHEN COALESCE(amount_paid, 0)::text
+                                        WHEN COALESCE(subscription_rows.amount_paid, 0)::text
                                             IN ('NaN', 'Infinity', '-Infinity') THEN 0
-                                        ELSE COALESCE(amount_paid, 0)
+                                        ELSE COALESCE(subscription_rows.amount_paid, 0)
                                     END
                                 ) AS paid_savings
-                            FROM public.subscriptions
-                            WHERE LOWER(BTRIM(COALESCE(status, ''))) = 'paid'
-                            GROUP BY member_id
-                        ) subscriptions ON subscriptions.member_id = members.member_id
+                            FROM public.subscriptions AS subscription_rows
+                            WHERE LOWER(BTRIM(COALESCE(subscription_rows.status, ''))) = 'paid'
+                            GROUP BY subscription_rows.member_id
+                        ) AS subscriptions
+                            ON subscriptions.member_id = members.member_id
                         LEFT JOIN (
                             SELECT
-                                member_id,
+                                welfare_rows.member_id,
                                 SUM(
                                     CASE
-                                        WHEN COALESCE(amount, 0)::text
+                                        WHEN COALESCE(welfare_rows.amount, 0)::text
                                             IN ('NaN', 'Infinity', '-Infinity') THEN 0
-                                        ELSE COALESCE(amount, 0)
+                                        ELSE COALESCE(welfare_rows.amount, 0)
                                     END
                                 ) AS transferred
-                            FROM public.member_welfare_contributions
-                            GROUP BY member_id
-                        ) welfare ON welfare.member_id = members.member_id
+                            FROM public.member_welfare_contributions AS welfare_rows
+                            GROUP BY welfare_rows.member_id
+                        ) AS welfare
+                            ON welfare.member_id = members.member_id
                         LEFT JOIN (
                             SELECT
-                                member_id,
-                                SUM(savings_amount) AS savings_deducted
-                            FROM public.welfare_request_member_contributions
-                            GROUP BY member_id
-                        ) support ON support.member_id = members.member_id
+                                support_rows.member_id,
+                                SUM(support_rows.savings_amount) AS savings_deducted
+                            FROM public.welfare_request_member_contributions AS support_rows
+                            GROUP BY support_rows.member_id
+                        ) AS support
+                            ON support.member_id = members.member_id
                         LEFT JOIN (
                             SELECT
-                                member_id,
-                                SUM(savings_amount_returned) AS savings_returned
-                            FROM public.welfare_disbursement_reversal_allocations
-                            GROUP BY member_id
-                        ) support_returns
+                                reversal_rows.member_id,
+                                SUM(reversal_rows.savings_amount_returned) AS savings_returned
+                            FROM public.welfare_disbursement_reversal_allocations AS reversal_rows
+                            GROUP BY reversal_rows.member_id
+                        ) AS support_returns
                             ON support_returns.member_id = members.member_id
                         LEFT JOIN (
                             SELECT
-                                member_id,
-                                SUM(amount) AS approved_amount
-                            FROM public.treasurer_savings_withdrawals
-                            WHERE LOWER(BTRIM(status)) = 'approved'
-                            GROUP BY member_id
-                        ) treasurer_withdrawals
+                                withdrawals.member_id,
+                                SUM(withdrawals.amount) AS approved_amount
+                            FROM public.treasurer_savings_withdrawals AS withdrawals
+                            WHERE LOWER(BTRIM(withdrawals.status)) = 'approved'
+                            GROUP BY withdrawals.member_id
+                        ) AS treasurer_withdrawals
                             ON treasurer_withdrawals.member_id = members.member_id
                     ),
                     dividend_eligible_members AS (
-                        SELECT member_id
-                        FROM member_savings
-                        WHERE NOT is_suspended
-                          AND savings > 0
-                          AND joined_date <= (CURRENT_DATE - INTERVAL '3 months')::date
+                        SELECT savings_data.member_id
+                        FROM member_savings AS savings_data
+                        WHERE NOT savings_data.is_suspended
+                          AND savings_data.savings > 0
+                          AND savings_data.joined_date
+                              <= (CURRENT_DATE - INTERVAL '3 months')::date
                     ),
                     dividend_pool AS (
                         SELECT COUNT(*) AS eligible_member_count
@@ -962,31 +973,33 @@ def init_db_pool():
                     ),
                     withdrawal_totals AS (
                         SELECT
-                            member_id,
+                            sharing_withdrawals.member_id,
                             SUM(
                                 CASE
-                                    WHEN LOWER(BTRIM(status)) IN ('paid', 'disbursed')
-                                        THEN amount
+                                    WHEN LOWER(BTRIM(sharing_withdrawals.status))
+                                        IN ('paid', 'disbursed')
+                                        THEN sharing_withdrawals.amount
                                     ELSE 0
                                 END
                             ) AS disbursed_amount,
                             SUM(
                                 CASE
-                                    WHEN LOWER(BTRIM(status)) IN ('pending', 'approved')
-                                        THEN amount
+                                    WHEN LOWER(BTRIM(sharing_withdrawals.status))
+                                        IN ('pending', 'approved')
+                                        THEN sharing_withdrawals.amount
                                     ELSE 0
                                 END
                             ) AS reserved_amount
-                        FROM public.sharing_withdrawal_requests
-                        GROUP BY member_id
+                        FROM public.sharing_withdrawal_requests AS sharing_withdrawals
+                        GROUP BY sharing_withdrawals.member_id
                     ),
                     treasurer_withdrawal_totals AS (
                         SELECT
-                            member_id,
-                            SUM(amount) AS reserved_amount
-                        FROM public.treasurer_savings_withdrawals
-                        WHERE LOWER(BTRIM(status)) = 'pending'
-                        GROUP BY member_id
+                            withdrawals.member_id,
+                            SUM(withdrawals.amount) AS reserved_amount
+                        FROM public.treasurer_savings_withdrawals AS withdrawals
+                        WHERE LOWER(BTRIM(withdrawals.status)) = 'pending'
+                        GROUP BY withdrawals.member_id
                     ),
                     payout_components AS (
                         SELECT
@@ -997,7 +1010,7 @@ def init_db_pool():
                             interest_totals.total_interest_pool,
                             dividend_pool.eligible_member_count AS total_members,
                             CASE
-                                WHEN dividend_eligible_members.member_id IS NOT NULL
+                                WHEN eligible_members.member_id IS NOT NULL
                                     THEN ROUND(
                                         interest_totals.member_interest_paid * 0.30,
                                         2
@@ -1005,7 +1018,7 @@ def init_db_pool():
                                 ELSE 0
                             END AS borrower_dividend,
                             CASE
-                                WHEN dividend_eligible_members.member_id IS NOT NULL
+                                WHEN eligible_members.member_id IS NOT NULL
                                   AND dividend_pool.eligible_member_count > 0
                                     THEN ROUND(
                                         interest_totals.total_interest_pool * 0.60
@@ -1021,74 +1034,84 @@ def init_db_pool():
                             COALESCE(treasurer_withdrawal_totals.reserved_amount, 0)
                                 AS manual_reserved_amount
                         FROM public.members members
-                        JOIN member_savings USING (member_id)
-                        JOIN interest_totals USING (member_id)
-                        LEFT JOIN dividend_eligible_members
-                            ON dividend_eligible_members.member_id = members.member_id
-                        LEFT JOIN withdrawal_totals USING (member_id)
-                        LEFT JOIN treasurer_withdrawal_totals USING (member_id)
-                        CROSS JOIN dividend_pool
+                        JOIN member_savings AS member_savings
+                            ON member_savings.member_id = members.member_id
+                        JOIN interest_totals AS interest_totals
+                            ON interest_totals.member_id = members.member_id
+                        LEFT JOIN dividend_eligible_members AS eligible_members
+                            ON eligible_members.member_id = members.member_id
+                        LEFT JOIN withdrawal_totals AS withdrawal_totals
+                            ON withdrawal_totals.member_id = members.member_id
+                        LEFT JOIN treasurer_withdrawal_totals AS treasurer_withdrawal_totals
+                            ON treasurer_withdrawal_totals.member_id = members.member_id
+                        CROSS JOIN dividend_pool AS dividend_pool
                     )
                     SELECT
-                        member_id,
-                        savings,
-                        member_interest_paid,
-                        total_interest_pool,
-                        total_members,
-                        borrower_dividend,
-                        group_dividend,
+                        payouts.member_id,
+                        payouts.savings,
+                        payouts.member_interest_paid,
+                        payouts.total_interest_pool,
+                        payouts.total_members,
+                        payouts.borrower_dividend,
+                        payouts.group_dividend,
                         CASE
-                            WHEN is_suspended THEN 0
-                            ELSE borrower_dividend + group_dividend
+                            WHEN payouts.is_suspended THEN 0
+                            ELSE payouts.borrower_dividend + payouts.group_dividend
                         END AS total_dividends,
-                        disbursed_amount,
-                        reserved_amount,
+                        payouts.disbursed_amount,
+                        payouts.reserved_amount,
                         GREATEST(
-                            savings - GREATEST(
-                                disbursed_amount - borrower_dividend - group_dividend,
+                            payouts.savings - GREATEST(
+                                payouts.disbursed_amount
+                                    - payouts.borrower_dividend - payouts.group_dividend,
                                 0
                             ),
                             0
                         ) AS remaining_savings,
                         CASE
-                            WHEN is_suspended THEN 0
+                            WHEN payouts.is_suspended THEN 0
                             ELSE GREATEST(
                                 GREATEST(
-                                    savings - GREATEST(
-                                        disbursed_amount - borrower_dividend - group_dividend,
+                                    payouts.savings - GREATEST(
+                                        payouts.disbursed_amount
+                                            - payouts.borrower_dividend
+                                            - payouts.group_dividend,
                                         0
                                     ),
                                     0
                                 ) - LEAST(
                                     GREATEST(
-                                        savings - GREATEST(
-                                            disbursed_amount - borrower_dividend - group_dividend,
+                                        payouts.savings - GREATEST(
+                                            payouts.disbursed_amount
+                                                - payouts.borrower_dividend
+                                                - payouts.group_dividend,
                                             0
                                         ),
                                         0
                                     ),
                                     GREATEST(
-                                        reserved_amount - GREATEST(
-                                            borrower_dividend + group_dividend
-                                                - disbursed_amount,
+                                        payouts.reserved_amount - GREATEST(
+                                            payouts.borrower_dividend + payouts.group_dividend
+                                                - payouts.disbursed_amount,
                                             0
                                         ),
                                         0
                                     )
-                                ) - manual_reserved_amount,
+                                ) - payouts.manual_reserved_amount,
                                 0
                             )
                         END AS available_savings,
                         CASE
-                            WHEN is_suspended THEN 0
+                            WHEN payouts.is_suspended THEN 0
                             ELSE GREATEST(
-                                savings + borrower_dividend + group_dividend
-                                    - disbursed_amount - reserved_amount
-                                    - manual_reserved_amount,
+                                payouts.savings + payouts.borrower_dividend
+                                    + payouts.group_dividend
+                                    - payouts.disbursed_amount - payouts.reserved_amount
+                                    - payouts.manual_reserved_amount,
                                 0
                             )
                         END AS available_payout
-                    FROM payout_components;
+                    FROM payout_components AS payouts;
                     """
                 )
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
